@@ -48,3 +48,4 @@ class EagleModel(DynamicModule):
         self.eagle_base_lora_preservation_loss_weight = (
             config.eagle_base_lora_preservation_loss_weight
         )
+        self.eagle_base_lora_gradient_scale = config.eagle_base_lora_gradient_scale
