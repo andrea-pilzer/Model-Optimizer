@@ -980,6 +980,17 @@ class HFEagleModel(EagleModel):
                     **kwargs,
                 )
 
+        # In Phase C (lora_preserve), only preservation loss trains LoRA.
+        # Skip EAGLE forward entirely to save compute.
+        if getattr(self, "_training_phase", None) == "lora_preserve":
+            return ModelOutput(
+                loss=base_outputs.loss,
+                logits=base_outputs.logits,
+                past_key_values=past_key_values,
+                hidden_states=base_outputs.out_hiddens,
+                train_acc=[[] for _ in range(self.eagle_config.parallel_draft_step)],
+            )
+
         if not isinstance(past_key_values, Cache):
             past_key_values = _get_empty_cache(self._base_llm_config)
         if not isinstance(eagle_cache, Cache):
