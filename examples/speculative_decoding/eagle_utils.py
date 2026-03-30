@@ -184,14 +184,12 @@ class EagleTrainerWithAccLog(Trainer):
         lora_lr_multiplier: float = 1.0,
         lora_phase_a_steps: int = 100,
         lora_phase_b_steps: int = 10,
-        lora_phase_c_steps: int = 10,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self.lora_lr_multiplier = lora_lr_multiplier
         self.lora_phase_a_steps = lora_phase_a_steps
         self.lora_phase_b_steps = lora_phase_b_steps
-        self.lora_phase_c_steps = lora_phase_c_steps
         # Check if the model uses LoRA co-training
         self._has_lora = getattr(self.model, "eagle_base_lora", False)
 
@@ -203,15 +201,16 @@ class EagleTrainerWithAccLog(Trainer):
         return model
 
     def _set_training_phase(self, phase: str):
-        """Set training phase: 'eagle', 'lora_eagle', or 'lora_preserve'."""
+        """Set training phase: 'eagle' or 'lora_preserve'."""
         inner = self._get_inner_model()
         inner._training_phase = phase
-        lora_trains = phase in ("lora_eagle", "lora_preserve")
+        # Phase A (eagle): both EAGLE and LoRA train (LoRA via hidden states)
+        # Phase B (lora_preserve): only LoRA trains via preservation loss
         for name, param in inner.named_parameters():
             if "eagle_module" in name:
-                param.requires_grad = not lora_trains
+                param.requires_grad = phase == "eagle"
             elif "lora_" in name:
-                param.requires_grad = lora_trains
+                param.requires_grad = True
 
     def create_optimizer(self):
         """Override to give LoRA parameters a higher learning rate."""
@@ -240,14 +239,9 @@ class EagleTrainerWithAccLog(Trainer):
     def training_step(self, *args, **kwargs):
         """Override to toggle alternating LoRA/EAGLE training phases."""
         if self._has_lora:
-            a, b, c = self.lora_phase_a_steps, self.lora_phase_b_steps, self.lora_phase_c_steps
-            step_in_cycle = self.state.global_step % (a + b + c)
-            if step_in_cycle < a:
-                phase = "eagle"
-            elif step_in_cycle < a + b:
-                phase = "lora_eagle"
-            else:
-                phase = "lora_preserve"
+            a, b = self.lora_phase_a_steps, self.lora_phase_b_steps
+            step_in_cycle = self.state.global_step % (a + b)
+            phase = "eagle" if step_in_cycle < a else "lora_preserve"
             self._set_training_phase(phase)
         return super().training_step(*args, **kwargs)
 
@@ -256,7 +250,7 @@ class EagleTrainerWithAccLog(Trainer):
         if not hasattr(self.state, "training_accs"):
             self.state.training_accs = []
         if not hasattr(self.state, "phase_losses"):
-            self.state.phase_losses = {"eagle": [], "lora_eagle": [], "preservation": []}
+            self.state.phase_losses = {"eagle": [], "preservation": []}
         kwargs.pop("num_items_in_batch", None)
         loss, outputs = super().compute_loss(return_outputs=True, *args, **kwargs)
         if hasattr(outputs, "train_acc") and any(outputs.train_acc):
@@ -264,7 +258,6 @@ class EagleTrainerWithAccLog(Trainer):
         # Track per-phase losses
         for key, attr in [
             ("eagle", "eagle_phase_loss"),
-            ("lora_eagle", "lora_eagle_phase_loss"),
             ("preservation", "preservation_phase_loss"),
         ]:
             val = getattr(outputs, attr, None)
@@ -323,7 +316,7 @@ class EagleTrainingPlot(TrainerCallback):
         # reset training_accs and phase_losses
         state.training_accs = []
         if hasattr(state, "phase_losses"):
-            state.phase_losses = {"eagle": [], "lora_eagle": [], "preservation": []}
+            state.phase_losses = {"eagle": [], "preservation": []}
         return control
 
     def on_step_end(self, args, state, control, **kwargs):

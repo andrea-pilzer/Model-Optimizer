@@ -169,7 +169,7 @@ class EagleArguments:
         },
     )
     eagle_base_lora_preservation_loss_weight: float = field(
-        default=0.1,
+        default=1.0,
         metadata={
             "help": (
                 "Weight for the preservation loss that minimizes KL divergence between the "
@@ -190,7 +190,8 @@ class EagleArguments:
         metadata={
             "help": (
                 "Number of steps per EAGLE training phase (Phase A) in alternating LoRA co-training. "
-                "During Phase A, LoRA is frozen and EAGLE trains normally."
+                "During Phase A, both EAGLE and LoRA train via EAGLE loss (logits detached, "
+                "gradients flow to LoRA through hidden states)."
             )
         },
     )
@@ -198,17 +199,8 @@ class EagleArguments:
         default=10,
         metadata={
             "help": (
-                "Number of steps per LoRA-EAGLE phase (Phase B) in alternating LoRA co-training. "
-                "During Phase B, EAGLE is frozen and LoRA trains via EAGLE loss only."
-            )
-        },
-    )
-    eagle_base_lora_phase_c_steps: int = field(
-        default=10,
-        metadata={
-            "help": (
-                "Number of steps per LoRA-preservation phase (Phase C) in alternating LoRA co-training. "
-                "During Phase C, EAGLE is frozen and LoRA trains via preservation loss only."
+                "Number of steps per preservation phase (Phase B) in alternating LoRA co-training. "
+                "During Phase B, EAGLE is frozen and LoRA trains via preservation loss only."
             )
         },
     )
@@ -333,7 +325,6 @@ def train():
         lora_lr_multiplier=eagle_args.eagle_base_lora_lr_multiplier,
         lora_phase_a_steps=eagle_args.eagle_base_lora_phase_a_steps,
         lora_phase_b_steps=eagle_args.eagle_base_lora_phase_b_steps,
-        lora_phase_c_steps=eagle_args.eagle_base_lora_phase_c_steps,
         **data_module,
     )
 
