@@ -515,7 +515,11 @@ class HFEagleModel(EagleModel):
         raw = output if isinstance(output, torch.Tensor) else output[0]
         # In "eagle" phase with LoRA co-training, keep grad so EAGLE loss
         # backpropagates through hidden states to LoRA.
-        if self.training and getattr(self, "_training_phase", None) == "eagle" and self.eagle_base_lora:
+        if (
+            self.training
+            and getattr(self, "_training_phase", None) == "eagle"
+            and self.eagle_base_lora
+        ):
             self._aux_hidden_states.append(raw.clone())
         else:
             self._aux_hidden_states.append(raw.clone().detach())
