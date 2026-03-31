@@ -182,35 +182,10 @@ class EagleTrainerWithAccLog(Trainer):
         self,
         *args,
         lora_lr_multiplier: float = 1.0,
-        lora_phase_a_steps: int = 100,
-        lora_phase_b_steps: int = 10,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self.lora_lr_multiplier = lora_lr_multiplier
-        self.lora_phase_a_steps = lora_phase_a_steps
-        self.lora_phase_b_steps = lora_phase_b_steps
-        # Check if the model uses LoRA co-training
-        self._has_lora = getattr(self.model, "eagle_base_lora", False)
-
-    def _get_inner_model(self):
-        """Get the unwrapped model (handles DDP/FSDP wrapping)."""
-        model = self.model
-        while hasattr(model, "module"):
-            model = model.module
-        return model
-
-    def _set_training_phase(self, phase: str):
-        """Set training phase: 'eagle' or 'lora_preserve'."""
-        inner = self._get_inner_model()
-        inner._training_phase = phase
-        # Phase A (eagle): both EAGLE and LoRA train (LoRA via hidden states)
-        # Phase B (lora_preserve): only LoRA trains via preservation loss
-        for name, param in inner.named_parameters():
-            if "eagle_module" in name:
-                param.requires_grad = phase == "eagle"
-            elif "lora_" in name:
-                param.requires_grad = True
 
     def create_optimizer(self):
         """Override to give LoRA parameters a higher learning rate."""
@@ -236,33 +211,24 @@ class EagleTrainerWithAccLog(Trainer):
                 self.optimizer.param_groups = new_groups
         return self.optimizer
 
-    def training_step(self, *args, **kwargs):
-        """Override to toggle alternating LoRA/EAGLE training phases."""
-        if self._has_lora:
-            a, b = self.lora_phase_a_steps, self.lora_phase_b_steps
-            step_in_cycle = self.state.global_step % (a + b)
-            phase = "eagle" if step_in_cycle < a else "lora_preserve"
-            self._set_training_phase(phase)
-        return super().training_step(*args, **kwargs)
-
     def compute_loss(self, *args, **kwargs):
-        """Override compute_loss to save train accs and phase losses in trainer state."""
+        """Override compute_loss to save train accs and per-component losses in trainer state."""
         if not hasattr(self.state, "training_accs"):
             self.state.training_accs = []
-        if not hasattr(self.state, "phase_losses"):
-            self.state.phase_losses = {"eagle": [], "preservation": []}
+        if not hasattr(self.state, "component_losses"):
+            self.state.component_losses = {"eagle": [], "preservation": []}
         kwargs.pop("num_items_in_batch", None)
         loss, outputs = super().compute_loss(return_outputs=True, *args, **kwargs)
         if hasattr(outputs, "train_acc") and any(outputs.train_acc):
             self.state.training_accs.append(outputs.train_acc)
-        # Track per-phase losses
+        # Track per-component losses
         for key, attr in [
-            ("eagle", "eagle_phase_loss"),
-            ("preservation", "preservation_phase_loss"),
+            ("eagle", "eagle_loss"),
+            ("preservation", "preservation_loss"),
         ]:
             val = getattr(outputs, attr, None)
             if val is not None:
-                self.state.phase_losses[key].append(val.item())
+                self.state.component_losses[key].append(val.item())
         return loss
 
 
@@ -307,16 +273,16 @@ class EagleTrainingPlot(TrainerCallback):
             if self.estimate_ar:
                 wandb.log({"estimated_training_ar": est_ar}, step=state.global_step)
 
-            # Log per-phase losses
-            if hasattr(state, "phase_losses"):
-                for key, vals in state.phase_losses.items():
+            # Log per-component losses
+            if hasattr(state, "component_losses"):
+                for key, vals in state.component_losses.items():
                     if vals:
-                        wandb.log({f"{key}_phase_loss": np.mean(vals)}, step=state.global_step)
+                        wandb.log({f"{key}_loss": np.mean(vals)}, step=state.global_step)
 
-        # reset training_accs and phase_losses
+        # reset training_accs and component_losses
         state.training_accs = []
-        if hasattr(state, "phase_losses"):
-            state.phase_losses = {"eagle": [], "preservation": []}
+        if hasattr(state, "component_losses"):
+            state.component_losses = {"eagle": [], "preservation": []}
         return control
 
     def on_step_end(self, args, state, control, **kwargs):

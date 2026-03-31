@@ -150,14 +150,6 @@ while [ $# -gt 0 ]; do
       if [[ "$1" != *=* ]]; then shift; fi
       EAGLE_BASE_LORA_PRESERVATION_LOSS_WEIGHT="${1#*=}"
       ;;
-    --eagle_base_lora_phase_a_steps*)
-      if [[ "$1" != *=* ]]; then shift; fi
-      EAGLE_BASE_LORA_PHASE_A_STEPS="${1#*=}"
-      ;;
-    --eagle_base_lora_phase_b_steps*)
-      if [[ "$1" != *=* ]]; then shift; fi
-      EAGLE_BASE_LORA_PHASE_B_STEPS="${1#*=}"
-      ;;
     --eagle_base_lora_lr_multiplier*)
       if [[ "$1" != *=* ]]; then shift; fi
       EAGLE_BASE_LORA_LR_MULTIPLIER="${1#*=}"
@@ -221,8 +213,6 @@ EAGLE_BASE_LORA_RANK=${EAGLE_BASE_LORA_RANK:-64}
 EAGLE_BASE_LORA_ALPHA=${EAGLE_BASE_LORA_ALPHA:-16.0}
 EAGLE_BASE_LORA_TARGET_MODULES=${EAGLE_BASE_LORA_TARGET_MODULES:-""}
 EAGLE_BASE_LORA_PRESERVATION_LOSS_WEIGHT=${EAGLE_BASE_LORA_PRESERVATION_LOSS_WEIGHT:-1.0}
-EAGLE_BASE_LORA_PHASE_A_STEPS=${EAGLE_BASE_LORA_PHASE_A_STEPS:-100}
-EAGLE_BASE_LORA_PHASE_B_STEPS=${EAGLE_BASE_LORA_PHASE_B_STEPS:-10}
 EAGLE_BASE_LORA_LR_MULTIPLIER=${EAGLE_BASE_LORA_LR_MULTIPLIER:-1.0}
 
 USE_FAKE_BASE_FOR_OFFLINE=${USE_FAKE_BASE_FOR_OFFLINE:-"False"}
@@ -263,8 +253,6 @@ if [[ "$EAGLE_BASE_LORA" == "True" ]]; then
              --eagle_base_lora_rank $EAGLE_BASE_LORA_RANK \
              --eagle_base_lora_alpha $EAGLE_BASE_LORA_ALPHA \
              --eagle_base_lora_preservation_loss_weight $EAGLE_BASE_LORA_PRESERVATION_LOSS_WEIGHT \
-             --eagle_base_lora_phase_a_steps $EAGLE_BASE_LORA_PHASE_A_STEPS \
-             --eagle_base_lora_phase_b_steps $EAGLE_BASE_LORA_PHASE_B_STEPS \
              --eagle_base_lora_lr_multiplier $EAGLE_BASE_LORA_LR_MULTIPLIER"
   if [[ "$EAGLE_BASE_LORA_TARGET_MODULES" != "" ]]; then
     LORA_ARGS="$LORA_ARGS --eagle_base_lora_target_modules $EAGLE_BASE_LORA_TARGET_MODULES"

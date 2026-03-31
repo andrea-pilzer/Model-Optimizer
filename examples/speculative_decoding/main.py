@@ -185,25 +185,6 @@ class EagleArguments:
             )
         },
     )
-    eagle_base_lora_phase_a_steps: int = field(
-        default=100,
-        metadata={
-            "help": (
-                "Number of steps per EAGLE training phase (Phase A) in alternating LoRA co-training. "
-                "During Phase A, both EAGLE and LoRA train via EAGLE loss (logits detached, "
-                "gradients flow to LoRA through hidden states)."
-            )
-        },
-    )
-    eagle_base_lora_phase_b_steps: int = field(
-        default=10,
-        metadata={
-            "help": (
-                "Number of steps per preservation phase (Phase B) in alternating LoRA co-training. "
-                "During Phase B, EAGLE is frozen and LoRA trains via preservation loss only."
-            )
-        },
-    )
 
 
 def train():
@@ -337,8 +318,6 @@ def train():
         args=training_args,
         callbacks=[EagleTrainingPlot(training_args.ar_validate_steps, training_args.estimate_ar)],
         lora_lr_multiplier=eagle_args.eagle_base_lora_lr_multiplier,
-        lora_phase_a_steps=eagle_args.eagle_base_lora_phase_a_steps,
-        lora_phase_b_steps=eagle_args.eagle_base_lora_phase_b_steps,
         **data_module,
     )
 

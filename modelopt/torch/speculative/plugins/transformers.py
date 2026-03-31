@@ -513,13 +513,9 @@ class HFEagleModel(EagleModel):
     def _collect_aux_hidden_states_forward_hook(self, module, input, output) -> None:
         """Collect auxiliary hidden states from base model intermediate layers, save them in attribute."""
         raw = output if isinstance(output, torch.Tensor) else output[0]
-        # In "eagle" phase with LoRA co-training, keep grad so EAGLE loss
-        # backpropagates through hidden states to LoRA.
-        if (
-            self.training
-            and getattr(self, "_training_phase", None) == "eagle"
-            and self.eagle_base_lora
-        ):
+        # With LoRA co-training, keep grad so EAGLE loss backpropagates
+        # through hidden states to LoRA.
+        if self.training and self.eagle_base_lora:
             self._aux_hidden_states.append(raw.clone())
         else:
             self._aux_hidden_states.append(raw.clone().detach())
@@ -652,10 +648,6 @@ class HFEagleModel(EagleModel):
             if self.eagle_offline:
                 raise ValueError("eagle_base_lora is incompatible with eagle_offline=True")
             self._inject_base_lora()
-            # Phase flag for alternating training, toggled by the trainer:
-            #   "eagle"         (A): train EAGLE + LoRA via EAGLE loss (logits detached)
-            #   "lora_preserve" (B): train LoRA via preservation loss, EAGLE skipped
-            self._training_phase = "eagle"
 
         # delete base model layers for offline training
         if self.eagle_offline:
@@ -849,13 +841,12 @@ class HFEagleModel(EagleModel):
                     **kwargs,
                 )
 
-        # Two-phase alternating training:
-        #   "eagle"         (A): train EAGLE + LoRA via hidden states → with grad, skip ref forward
-        #   "lora_preserve" (B): train LoRA via preservation loss → with grad, run ref forward
-        phase = getattr(self, "_training_phase", None)
-        lora_active = self.eagle_base_lora and phase in ("eagle", "lora_preserve")
+        # With LoRA co-training, run a reference forward (LoRA disabled, no grad)
+        # to get the original base model logits for preservation loss, then run
+        # the main forward with LoRA enabled and gradients flowing.
+        lora_active = self.eagle_base_lora and self.training
         ref_logits = None
-        if phase == "lora_preserve":
+        if lora_active:
             self._set_base_lora_enabled(False)
             try:
                 ref_logits = _run_forward(no_grad=True).logits
@@ -983,20 +974,6 @@ class HFEagleModel(EagleModel):
                     **kwargs,
                 )
 
-        # In preservation phase, only preservation loss trains LoRA.
-        # Skip EAGLE forward entirely to save compute.
-        phase = getattr(self, "_training_phase", None)
-        if phase == "lora_preserve":
-            return ModelOutput(
-                loss=base_outputs.loss,
-                logits=base_outputs.logits,
-                past_key_values=past_key_values,
-                hidden_states=base_outputs.out_hiddens,
-                train_acc=[[] for _ in range(self.eagle_config.parallel_draft_step)],
-                eagle_phase_loss=None,
-                preservation_phase_loss=base_outputs.loss,
-            )
-
         if not isinstance(past_key_values, Cache):
             past_key_values = _get_empty_cache(self._base_llm_config)
         if not isinstance(eagle_cache, Cache):
@@ -1085,7 +1062,7 @@ class HFEagleModel(EagleModel):
         # Slice by actual number of steps taken, in case of early return
         train_accs = train_accs[:, : ttt_step + 1].tolist()
 
-        # Merge base model loss and eagle loss
+        # Merge eagle loss and preservation loss (if LoRA co-training)
         if base_outputs.loss is None and eagle_loss is None:
             loss = None
             assert not self.training, "At least one loss must be computed for training."
@@ -1098,8 +1075,8 @@ class HFEagleModel(EagleModel):
             past_key_values=past_key_values,
             hidden_states=base_outputs.out_hiddens,
             train_acc=train_accs,
-            eagle_phase_loss=eagle_loss,
-            preservation_phase_loss=None,
+            eagle_loss=eagle_loss,
+            preservation_loss=base_outputs.loss if self.eagle_base_lora else None,
         )
 
     def _eagle_loss(
