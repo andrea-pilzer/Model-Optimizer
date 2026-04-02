@@ -40,6 +40,7 @@ from accelerate import ParallelismConfig
 from eagle_utils import (
     EagleTrainerWithAccLog,
     EagleTrainingPlot,
+    LoRAWarmupCallback,
     make_eagle_supervised_data_module,
     patch_ring_attention_for_ttt,
 )
@@ -185,6 +186,25 @@ class EagleArguments:
             )
         },
     )
+    eagle_base_lora_warmup_steps: int = field(
+        default=0,
+        metadata={
+            "help": (
+                "Number of warmup steps where LoRA is frozen and only the EAGLE draft head trains. "
+                "After warmup, LoRA is enabled for co-training."
+            )
+        },
+    )
+    eagle_base_lora_logits_detach_prob: float = field(
+        default=0.5,
+        metadata={
+            "help": (
+                "After warmup, probability of detaching base logits each step. Acts as dropout "
+                "regularization on the eagle-loss-to-LoRA gradient path, preventing LoRA from "
+                "degenerating. 1.0 = always detach, 0.0 = never detach."
+            )
+        },
+    )
 
 
 def train():
@@ -277,6 +297,8 @@ def train():
                 "eagle_base_lora_alpha": eagle_args.eagle_base_lora_alpha,
                 "eagle_base_lora_target_modules": lora_target_modules,
                 "eagle_base_lora_preservation_loss_weight": eagle_args.eagle_base_lora_preservation_loss_weight,
+                "eagle_base_lora_warmup_steps": eagle_args.eagle_base_lora_warmup_steps,
+                "eagle_base_lora_logits_detach_prob": eagle_args.eagle_base_lora_logits_detach_prob,
             }
 
             mtsp.convert(model, [("eagle", config)])
@@ -312,11 +334,15 @@ def train():
             tokenizer, data_args, train_len=training_args.training_seq_len
         )
 
+    callbacks = [EagleTrainingPlot(training_args.ar_validate_steps, training_args.estimate_ar)]
+    if eagle_args.eagle_base_lora and eagle_args.eagle_base_lora_warmup_steps > 0:
+        callbacks.append(LoRAWarmupCallback(eagle_args.eagle_base_lora_warmup_steps))
+
     trainer = EagleTrainerWithAccLog(
         model=model,
         processing_class=tokenizer,
         args=training_args,
-        callbacks=[EagleTrainingPlot(training_args.ar_validate_steps, training_args.estimate_ar)],
+        callbacks=callbacks,
         lora_lr_multiplier=eagle_args.eagle_base_lora_lr_multiplier,
         **data_module,
     )

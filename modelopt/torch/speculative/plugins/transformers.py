@@ -513,9 +513,9 @@ class HFEagleModel(EagleModel):
     def _collect_aux_hidden_states_forward_hook(self, module, input, output) -> None:
         """Collect auxiliary hidden states from base model intermediate layers, save them in attribute."""
         raw = output if isinstance(output, torch.Tensor) else output[0]
-        # With LoRA co-training, keep grad so EAGLE loss backpropagates
-        # through hidden states to LoRA.
-        if self.training and self.eagle_base_lora:
+        # With LoRA co-training (after warmup), keep grad so EAGLE loss
+        # backpropagates through hidden states to LoRA.
+        if self.training and getattr(self, "_lora_cotraining_active", False):
             self._aux_hidden_states.append(raw.clone())
         else:
             self._aux_hidden_states.append(raw.clone().detach())
@@ -562,10 +562,11 @@ class HFEagleModel(EagleModel):
             bias="none",
         )
         inject_adapter_in_model(lora_config, self._base_model, adapter_name="default")
-        # Unfreeze only the LoRA parameters
+        # Unfreeze LoRA parameters unless we have a warmup phase
+        freeze_lora = self.eagle_base_lora_warmup_steps > 0
         for name, param in self._base_model.named_parameters():
             if "lora_" in name:
-                param.requires_grad = True
+                param.requires_grad = not freeze_lora
 
     def _set_base_lora_enabled(self, enabled: bool) -> None:
         """Enable or disable LoRA adapters in the base model."""
@@ -648,6 +649,10 @@ class HFEagleModel(EagleModel):
             if self.eagle_offline:
                 raise ValueError("eagle_base_lora is incompatible with eagle_offline=True")
             self._inject_base_lora()
+            # Whether LoRA co-training is active this step. Controlled by the
+            # trainer based on warmup schedule. When False, LoRA params are
+            # frozen and logits are always detached (eagle-only training).
+            self._lora_cotraining_active = self.eagle_base_lora_warmup_steps == 0
 
         # delete base model layers for offline training
         if self.eagle_offline:
@@ -778,7 +783,16 @@ class HFEagleModel(EagleModel):
         if self.eagle_config.draft_vocab_size != self.eagle_config.vocab_size:
             base_model_logits = self._map_logits_to_draft_vocab(base_model_logits)
         base_output_predict_tok = base_model_logits.argmax(dim=-1).detach()
-        base_output_softmax_logits = torch.softmax(base_model_logits, dim=2).detach()
+        base_output_softmax_logits = torch.softmax(base_model_logits, dim=2)
+        # After LoRA warmup, stochastically detach logits — acts as dropout
+        # regularization on the eagle-loss-to-LoRA gradient path, preventing
+        # LoRA from degenerating to maximize EAGLE acc at cost of base quality.
+        # During warmup or when LoRA is off, always detach.
+        lora_active = getattr(self, "_lora_cotraining_active", False) and self.training
+        if lora_active and torch.rand(1).item() >= self.eagle_base_lora_logits_detach_prob:
+            pass  # keep gradients flowing through logits to LoRA
+        else:
+            base_output_softmax_logits = base_output_softmax_logits.detach()
 
         return (
             eagle_input_embeds,
@@ -844,7 +858,8 @@ class HFEagleModel(EagleModel):
         # With LoRA co-training, run a reference forward (LoRA disabled, no grad)
         # to get the original base model logits for preservation loss, then run
         # the main forward with LoRA enabled and gradients flowing.
-        lora_active = self.eagle_base_lora and self.training
+        # During warmup (_lora_cotraining_active=False), skip entirely.
+        lora_active = getattr(self, "_lora_cotraining_active", False) and self.training
         ref_logits = None
         if lora_active:
             self._set_base_lora_enabled(False)

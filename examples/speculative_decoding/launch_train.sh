@@ -154,6 +154,14 @@ while [ $# -gt 0 ]; do
       if [[ "$1" != *=* ]]; then shift; fi
       EAGLE_BASE_LORA_LR_MULTIPLIER="${1#*=}"
       ;;
+    --eagle_base_lora_warmup_steps*)
+      if [[ "$1" != *=* ]]; then shift; fi
+      EAGLE_BASE_LORA_WARMUP_STEPS="${1#*=}"
+      ;;
+    --eagle_base_lora_logits_detach_prob*)
+      if [[ "$1" != *=* ]]; then shift; fi
+      EAGLE_BASE_LORA_LOGITS_DETACH_PROB="${1#*=}"
+      ;;
     --eagle_base_lora*)
       if [[ "$1" != *=* ]]; then shift; fi
       EAGLE_BASE_LORA="${1#*=}"
@@ -214,6 +222,8 @@ EAGLE_BASE_LORA_ALPHA=${EAGLE_BASE_LORA_ALPHA:-16.0}
 EAGLE_BASE_LORA_TARGET_MODULES=${EAGLE_BASE_LORA_TARGET_MODULES:-""}
 EAGLE_BASE_LORA_PRESERVATION_LOSS_WEIGHT=${EAGLE_BASE_LORA_PRESERVATION_LOSS_WEIGHT:-1.0}
 EAGLE_BASE_LORA_LR_MULTIPLIER=${EAGLE_BASE_LORA_LR_MULTIPLIER:-1.0}
+EAGLE_BASE_LORA_WARMUP_STEPS=${EAGLE_BASE_LORA_WARMUP_STEPS:-0}
+EAGLE_BASE_LORA_LOGITS_DETACH_PROB=${EAGLE_BASE_LORA_LOGITS_DETACH_PROB:-0.5}
 
 USE_FAKE_BASE_FOR_OFFLINE=${USE_FAKE_BASE_FOR_OFFLINE:-"False"}
 TRUST_REMOTE_CODE=${TRUST_REMOTE_CODE:-"False"}
@@ -253,7 +263,9 @@ if [[ "$EAGLE_BASE_LORA" == "True" ]]; then
              --eagle_base_lora_rank $EAGLE_BASE_LORA_RANK \
              --eagle_base_lora_alpha $EAGLE_BASE_LORA_ALPHA \
              --eagle_base_lora_preservation_loss_weight $EAGLE_BASE_LORA_PRESERVATION_LOSS_WEIGHT \
-             --eagle_base_lora_lr_multiplier $EAGLE_BASE_LORA_LR_MULTIPLIER"
+             --eagle_base_lora_lr_multiplier $EAGLE_BASE_LORA_LR_MULTIPLIER \
+             --eagle_base_lora_warmup_steps $EAGLE_BASE_LORA_WARMUP_STEPS \
+             --eagle_base_lora_logits_detach_prob $EAGLE_BASE_LORA_LOGITS_DETACH_PROB"
   if [[ "$EAGLE_BASE_LORA_TARGET_MODULES" != "" ]]; then
     LORA_ARGS="$LORA_ARGS --eagle_base_lora_target_modules $EAGLE_BASE_LORA_TARGET_MODULES"
   fi
