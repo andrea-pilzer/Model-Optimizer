@@ -15,22 +15,52 @@
 
 
 import pytest
-import torch
 from _test_utils.examples.run_command import run_example_command
+
+# Mapping from backend name to accelerate config file
+BACKEND_CONFIGS = {
+    "fsdp2": "configs/accelerate/fsdp2.yaml",
+    "ddp": "configs/accelerate/ddp.yaml",
+    "deepspeed": "configs/accelerate/deepspeed.yaml",
+}
+
+# Backends that need gradient checkpointing
+GRADIENT_CHECKPOINTING_BACKENDS = {"ddp", "deepspeed"}
 
 
 # fmt: off
-def _run_command(extra_cmd_args: list[str]):
+def _run_quantize(extra_cmd_args: list[str]):
     run_example_command(
         [
-            "./launch.sh",
-            "--fsdp_transformer_layer_cls_to_wrap", "LlamaDecoderLayer",
-            "--num_epochs", "0.3",
-            "--lr", "1e-5",
+            "python", "quantize.py",
+            "--dataset_config", "configs/dataset/blend_test.yaml",
+            *extra_cmd_args,
+        ],
+        "llm_qat",
+    )
+
+
+def _run_train(extra_cmd_args: list[str], backend: str = "fsdp2"):
+    config_file = BACKEND_CONFIGS[backend]
+    gradient_args = (
+        ["--gradient_checkpointing", "True"]
+        if backend in GRADIENT_CHECKPOINTING_BACKENDS
+        else []
+    )
+    run_example_command(
+        [
+            "accelerate", "launch",
+            "--config-file", config_file,
+            "train.py",
+            "--dataset_config", "configs/dataset/blend_test.yaml",
+            "--fsdp_transformer_layer_cls_to_wrap", "Qwen3DecoderLayer",
+            "--num_train_epochs", "0.3",
+            "--learning_rate", "1e-5",
             "--save_steps", "5",
-            "--calib_size", "64",
-            "--train_size", "256",
-            "--eval_size", "64",
+            "--eval_steps", "5",
+            "--train_samples", "256",
+            "--eval_samples", "64",
+            *gradient_args,
             *extra_cmd_args,
         ],
         "llm_qat",
@@ -38,75 +68,80 @@ def _run_command(extra_cmd_args: list[str]):
     )
 
 @pytest.mark.parametrize("backend", [
-    pytest.param("fsdp1", marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason="need 2 GPUs!")),
     "fsdp2",
     "deepspeed",
     "ddp",
 ])
-def test_llama_qat_int4w_int8a(tiny_llama_path, tmp_path, backend):
+def test_qwen3_qat_nvfp4(tiny_qwen3_path, tmp_path, backend):
     ptq_output_dir = tmp_path / "ptq"
     qat_output_dir = tmp_path / "qat"
 
-    # Run PTQ
-    _run_command(
+    # Step 1: Quantize
+    _run_quantize(
         [
-            "--model", tiny_llama_path,
-            "--do_train", "False",
-            "--quant_cfg", "INT4_WEIGHT_INT8_ACTIVATIONS",
-            "--output_dir", ptq_output_dir,
-            "--backend", backend,
-        ]
+            "--model_name_or_path", tiny_qwen3_path,
+            "--recipe", "general/ptq/nvfp4_default-fp8_kv",
+            "--calib_size", "64",
+            "--quantize_output_dir", str(ptq_output_dir),
+        ],
     )
 
-    # Run QAT on PTQ checkpoint
-    _run_command(
+    # Step 2: QAT
+    _run_train(
         [
-            "--model", ptq_output_dir,
+            "--model_name_or_path", str(ptq_output_dir),
             "--do_train", "True",
-            "--output_dir", qat_output_dir,
-            "--backend", backend,
-        ]
+            "--output_dir", str(qat_output_dir),
+        ],
+        backend=backend,
     )
 
-@pytest.mark.parametrize("backend", [
-    pytest.param("fsdp1", marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason="need 2 GPUs!")),
-    "fsdp2",
-    "deepspeed",
-    "ddp",
-])
-def test_llama_qat_int4w_int8a_direct_qat(tiny_llama_path, tmp_path, backend):
-    # Run PTQ + QAT together
-    _run_command(
+def test_qwen3_lora_qat_nvfp4(tiny_qwen3_path, tmp_path):
+    ptq_output_dir = tmp_path / "ptq"
+
+    # Step 1: Quantize
+    _run_quantize(
         [
-            "--model", tiny_llama_path,
-            "--do_train", "True",
-            "--quant_cfg", "INT4_WEIGHT_INT8_ACTIVATIONS",
-            "--output_dir", tmp_path,
-            "--backend", backend,
-        ]
+            "--model_name_or_path", tiny_qwen3_path,
+            "--recipe", "general/ptq/nvfp4_default-fp8_kv",
+            "--calib_size", "64",
+            "--quantize_output_dir", str(ptq_output_dir),
+        ],
     )
 
-def test_llama_lora_qat_nvfp4(tiny_llama_path, tmp_path):
-    _run_command(
+    # Step 2: LoRA QAT
+    _run_train(
         [
-            "--model", tiny_llama_path,
+            "--model_name_or_path", str(ptq_output_dir),
             "--do_train", "True",
-            "--quant_cfg", "NVFP4_DEFAULT_CFG",
             "--lora", "True",
-            "--output_dir", tmp_path / "lora_qat",
-            "--backend", "fsdp2",
-        ]
+            "--output_dir", str(tmp_path / "lora_qat"),
+        ],
+        backend="fsdp2",
     )
 
 
-def test_llama_qlora_nvfp4(tiny_llama_path, tmp_path):
-    _run_command(
+def test_qwen3_qlora_nvfp4(tiny_qwen3_path, tmp_path):
+    ptq_output_dir = tmp_path / "ptq"
+
+    # Step 1: Quantize with compression for QLoRA
+    _run_quantize(
         [
-            "--model", tiny_llama_path,
-            "--do_train", "True",
-            "--quant_cfg", "NVFP4_DEFAULT_CFG",
-            "--lora", "True",
+            "--model_name_or_path", tiny_qwen3_path,
+            "--recipe", "general/ptq/nvfp4_default-fp8_kv",
+            "--calib_size", "64",
             "--compress", "True",
-            "--output_dir", tmp_path / "qlora",
-        ]
+            "--quantize_output_dir", str(ptq_output_dir),
+        ],
+    )
+
+    # Step 2: QLoRA training
+    _run_train(
+        [
+            "--model_name_or_path", str(ptq_output_dir),
+            "--do_train", "True",
+            "--lora", "True",
+            "--output_dir", str(tmp_path / "qlora"),
+        ],
+        backend="ddp",
     )

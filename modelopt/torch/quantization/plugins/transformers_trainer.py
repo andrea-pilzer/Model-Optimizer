@@ -20,7 +20,8 @@ import gc
 import json
 import os
 import types
-from dataclasses import dataclass, field
+import warnings
+from dataclasses import field
 
 import torch
 from tqdm import tqdm
@@ -29,6 +30,7 @@ import modelopt.torch.opt as mto
 import modelopt.torch.quantization as mtq
 from modelopt.torch.distill.plugins.huggingface import KDTrainer
 from modelopt.torch.opt.plugins import ModelOptHFTrainer
+from modelopt.torch.opt.plugins.transformers import ModelOptHFArguments
 from modelopt.torch.utils import print_rank_0
 
 from ..config import QuantizeConfig
@@ -44,8 +46,7 @@ from ..utils import (
 # TODO: Enable documentation rendering for this class
 
 
-@dataclass
-class QuantizationArguments:
+class QuantizationArguments(ModelOptHFArguments):
     """Quantization arguments for quantization aware training.
 
     This classes is intended to be used with ModelOpt's QAT/QAD trainers for HuggingFace models.
@@ -53,12 +54,22 @@ class QuantizationArguments:
     from the command line to the taining script.
     """
 
-    quant_cfg: str | None = field(
+    recipe: str | None = field(
         default=None,
         metadata={
             "help": (
-                "Specify the quantization format for PTQ/QAT. if specified, PTQ/QAT will be enabled"
-                " with the specified quantization format"
+                "Path to a quantization recipe YAML file (built-in or custom). "
+                "Built-in recipes can be specified by relative path, e.g. "
+                "'general/ptq/nvfp4_default-fp8_kv'. Replaces the deprecated --quant_cfg flag."
+            ),
+        },
+    )
+    quant_cfg: str | QuantizeConfig | None = field(
+        default=None,
+        metadata={
+            "help": (
+                "Deprecated: use --recipe instead. "
+                "Specify the quantization format for PTQ/QAT by name (e.g. NVFP4_DEFAULT_CFG)."
             ),
         },
     )
@@ -78,24 +89,6 @@ class QuantizationArguments:
                 "Whether to compress the model weights after quantization for QLoRA. "
                 "This is useful for reducing the model size."
             )
-        },
-    )
-
-
-class QuantizationArgumentsWithConfig(QuantizationArguments):
-    """Quantization arguments for quantization aware training with config.
-
-    This class is intended to be used with ModelOpt's QAT/QAD trainers for HuggingFace models,
-    however, it cannot be used for command line parsing.
-    """
-
-    quant_cfg: str | QuantizeConfig | None = field(
-        default=None,
-        metadata={
-            "help": (
-                "Specify the quantization format for PTQ/QAT. if specified, PTQ/QAT will be enabled"
-                " with the specified quantization format"
-            ),
         },
     )
 
@@ -164,28 +157,21 @@ class QATTrainer(ModelOptHFTrainer):
     """A drop-in replacement of HuggingFace's Trainer for quantization aware training with ModelOpt.
 
     This class takes an additional optional argument `quant_args` of type
-    :class:`QuantizationArgumentsWithConfig <QuantizationArgumentsWithConfig>`
+    :class:`QuantizationArguments <QuantizationArguments>`
     to specify the quantization arguments.
     """
 
     def __init__(
         self,
         *args,
-        quant_args: QuantizationArgumentsWithConfig | QuantizationArguments | None = None,
+        quant_args: QuantizationArguments | None = None,
         **kwargs,
     ):
         """Initialize the trainer with modelopt states."""
         super().__init__(*args, **kwargs)
 
         self.quant_args = quant_args
-        quant_cfg = None
-        if quant_args is not None and getattr(quant_args, "quant_cfg", None):
-            quant_cfg = (
-                getattr(mtq, quant_args.quant_cfg)
-                if isinstance(quant_args.quant_cfg, str)
-                else quant_args.quant_cfg
-            )
-        self.quant_cfg = quant_cfg
+        self.quant_cfg = self._resolve_quant_cfg(quant_args)
 
         # Add lora adapter before quantizing the model
         if getattr(self.args, "lora_config", None) is not None and not hasattr(
@@ -217,6 +203,26 @@ class QATTrainer(ModelOptHFTrainer):
         self._original_dtype = getattr(
             getattr(self.model, "config", None), "dtype", None
         ) or getattr(getattr(self.model, "config", None), "torch_dtype", None)
+
+    @staticmethod
+    def _resolve_quant_cfg(quant_args):
+        """Resolve quant_cfg from quant_args, supporting both recipe and legacy quant_cfg."""
+        if quant_args is None:
+            return None
+
+        if getattr(quant_args, "recipe", None):
+            from modelopt.recipe import ModelOptPTQRecipe, load_recipe
+
+            recipe = load_recipe(quant_args.recipe)
+            assert isinstance(recipe, ModelOptPTQRecipe), (
+                f"Expected PTQ recipe, but got {type(recipe).__name__} from {quant_args.recipe}"
+            )
+            return recipe.ptq_cfg
+
+        quant_cfg = getattr(quant_args, "quant_cfg", None)
+        if quant_cfg is None:
+            return None
+        return getattr(mtq, quant_cfg) if isinstance(quant_cfg, str) else quant_cfg
 
     def _save_modelopt_state_with_weights(self):
         """Save the modelopt weights for fsdp2 models."""
@@ -257,7 +263,7 @@ class QATTrainer(ModelOptHFTrainer):
         # TODO: Remove calibrate_with_adapters - this should not be needed
         with calibrate_with_adapters(self.model, self.args):
             print_rank_0("Quantizing the model...")
-            mtq.quantize(self.model, self.quant_cfg, forward_loop)  # type: ignore [arg-type]
+            mtq.quantize(self.model, self.quant_cfg, forward_loop)
 
         # Save modelopt state
         self._save_modelopt_state_with_weights()
@@ -277,6 +283,13 @@ class QATTrainer(ModelOptHFTrainer):
     def training_step(self, *args, **kwargs):
         """Training step."""
         if self.quant_cfg is not None and not is_quantized(self.model):
+            warnings.warn(
+                "In-trainer quantization via quant_args is deprecated and will be removed in a "
+                "future release. Pre-quantize your model with a separate quantization step instead. "
+                "See examples/llm_qat/quantize.py for reference.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
             self._quantize_model()
         return super().training_step(*args, **kwargs)
 
