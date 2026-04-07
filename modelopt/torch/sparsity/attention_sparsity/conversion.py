@@ -63,6 +63,11 @@ def _set_attn_implementation(model: nn.Module, config: SparseAttentionConfig) ->
     # diffusers_triton: the ModelOptWanAttnProcessor calls triton_fa directly.
     # No HF attention-function registration or _attn_implementation patching needed.
     if "diffusers_triton" in backends:
+        if len(backends) > 1:
+            raise ValueError(
+                "Mixed backends including 'diffusers_triton' are not supported. "
+                "All sparse attention layers must use the same backend."
+            )
         return
 
     model_config = getattr(model, "config", None)
