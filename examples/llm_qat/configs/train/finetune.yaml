@@ -17,6 +17,7 @@ model_max_length: 4096
 warmup_ratio: 0.05
 lr_scheduler_type: cosine
 gradient_checkpointing: true
+use_liger_kernel: true
 seed: 42
 
 # Evaluation

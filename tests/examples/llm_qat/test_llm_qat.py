@@ -121,6 +121,37 @@ def test_qwen3_lora_qat_nvfp4(tiny_qwen3_path, tmp_path):
     )
 
 
+@pytest.mark.parametrize("backend", [
+    "fsdp2",
+    "deepspeed",
+])
+def test_llama_qad_nvfp4(tiny_llama_path, tmp_path, backend):
+    ptq_output_dir = tmp_path / "ptq"
+    qad_output_dir = tmp_path / "qad"
+
+    # Step 1: Quantize student
+    _run_quantize(
+        [
+            "--model_name_or_path", tiny_llama_path,
+            "--recipe", "general/ptq/nvfp4_default-fp8_kv",
+            "--calib_size", "64",
+            "--quantize_output_dir", str(ptq_output_dir),
+        ],
+    )
+
+    # Step 2: QAD (quantization-aware distillation)
+    _run_train(
+        [
+            "--model_name_or_path", str(ptq_output_dir),
+            "--do_train", "True",
+            "--output_dir", str(qad_output_dir),
+            "--distill", "True",
+            "--teacher_model", tiny_llama_path,
+        ],
+        backend=backend,
+    )
+
+
 def test_qwen3_qlora_nvfp4(tiny_qwen3_path, tmp_path):
     ptq_output_dir = tmp_path / "ptq"
 
